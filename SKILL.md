@@ -81,6 +81,11 @@ PY
 - When the task is finished, run `bh-agent <name> --stop`. Upstream daemon
   cleanup closes only that agent's owned tab and leaves Brave, the sentinel,
   and other agents untouched.
+- Stop agents promptly after work on a local dev app. Observed 2026-11-11:
+  three `app.local.lwl.gg` tabs left behind after their dev servers exited each
+  pinned a Brave renderer at ~90% CPU for 3-6 hours and grew to ~10 GB of swap,
+  which made the whole Mac beach ball. If the machine is sluggish, check the
+  shared Brave's renderers before anything else (`ps -axo pid,%cpu,etime,comm -r`).
 - Cloudflare or "Verify you are human" page: call `cloudflare_challenge()`.
   It brings the challenged tab to the front. Then stop and ask David to click
   it. Never click or solve a challenge yourself. Do not call
