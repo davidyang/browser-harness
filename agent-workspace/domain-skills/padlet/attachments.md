@@ -30,4 +30,18 @@ URL: `https://padlet.com/<owner>/<board-slug>` (school boards also appear as
   check `[role=dialog]` is gone before clicking the next preview. `Escape` does
   not close it reliably, and the next click then reads the old post's URL.
 - The dialog's `innerText` lines give section, subject, and title, which are
-  good for naming files.
+  good for naming files. Photo-album posts lay their dialog text out
+  differently (no section line), so take section and subject from the board
+  instead: each `[data-testid=surfacePost]` has `[data-testid=postSubject]`,
+  and its `section` has `[data-testid=sectionTitleText]`.
+- Image posts have no pdf-viewer iframe. The dialog's `<img>` is
+  `v1.padlet.pics/...?url=<encoded original>`; the `url` parameter is the
+  original JPG on `u1.padletusercontent.com`. A photo-album post
+  (`[data-testid=surfacePhotoAlbumAttachment]`; click
+  `[data-testid=surfacePhotoAlbumFrame]` to open it) puts every photo's `<img>`
+  in its dialog at once, so one pass collects them all. Check the count
+  against the board's "slide 1 of N".
+- One loop over all posts works: scroll the post into view, click the center
+  of `[data-testid=surfacePostAttachmentPreview]` or the album frame, poll
+  the dialog until a `padletusercontent` URL appears, collect, close. Verified
+  2026-11-24 on a 19-post board (14 PDFs, 2 images, 3 albums).
