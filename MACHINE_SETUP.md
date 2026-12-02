@@ -157,30 +157,53 @@ Measured 2026-12-02 on scratch profiles under Brave 158:
 
 The last row is the important one. On the laptop (`dy-mb-pro-14`), Brave
 updated itself from 155 to 158 on 2026-11-24. The shared profile's first launch
-under 158 (2026-12-01 11:18) left
-none of its earlier cookies. Every surviving cookie was created after that
-launch and uses a `v11` value prefix, while pre-158 profiles use `v10`. A copy
-of the untouched `ebay` instance (56 `v10` cookies) had 0 cookies after one
-launch under 158. Cookies written by 158 then survived a 158 relaunch. The cause
-inside Brave is unknown; the Keychain still has one `Brave Safe Storage` item,
-from 2022.
+under 158 (2026-12-01 11:18) left none of its earlier cookies.
 
-Consequences:
+Cause, measured 2026-12-02 on copies of pre-158 profiles: Brave 158 enables the
+Chromium feature `KeychainKeyProviderUserDataDirProtection`. For a custom
+`--user-data-dir`, which every automation profile uses, it does not decrypt
+cookies stored with the `v10` prefix (the `Brave Safe Storage` Keychain key).
+The first cookie read then deletes them silently, with no log line, and new
+cookies are written as `v11`.
 
-- Any instance last run before an update loses its logins on its next launch.
-  On 2026-12-02 that was `ebay`, `healthchecks`, `meural-render`, and
-  `sketchfab` on the laptop. Expect to re-provision those logins once.
-- Jarvis (`jarvismac`) was unaffected on 2026-12-02. It still ran Brave 153, and
-  every profile kept its `v10` cookies, the oldest from September. An update to
-  158 or later there would probably repeat the loss for `amazon-personal`,
-  `amazon-laura`, `chase-personal`, `x-personal`, and the shared profile. Before
-  updating Brave on Jarvis, plan to re-provision those logins.
-- A scheduled automation must detect a logged-out page and report a
-  human-needed state instead of failing silently. The Amazon automation's
-  `needs_human` outcome and `login --fill` (credentials from a Chief secrets
-  profile) are the pattern to follow.
-- To check an instance, count its cookies and prefixes in
-  `<profile>/Default/Cookies` (copy the file first; Brave holds it open).
+| Launch of a copied profile with 19 `v10` cookies | Result |
+|---|---|
+| Brave 158 defaults | 0 cookies left |
+| `--disable-features=UseKeychainKeyProvider` (with or without the next flag) | 0 cookies left |
+| `--disable-features=KeychainKeyProviderUserDataDirProtection` | `v10` cookies readable; new cookies written as `v10`; they survive relaunches |
+
+`launch-brave` passes `--disable-features=KeychainKeyProviderUserDataDirProtection`.
+Older Brave versions ignore the unknown feature name.
+
+The two formats are mutually exclusive. One launch without the flag wipes every
+`v10` cookie. Its `v11` cookies are then wiped by the next launch with the flag.
+So:
+
+- Launch automation profiles only through `launch-brave` (`bh-agent`). Never
+  open one with a plain `open -a` or by double-clicking.
+- Deploy this launcher to a machine **before** Brave updates past 157 there,
+  and restart each running instance through `bh-agent ... --restart-instance`.
+- A Brave update that drops this feature switch would bring the loss back.
+  After any Brave update, compare each profile's cookie count before and after
+  its first launch (copy `<profile>/Default/Cookies` first; Brave holds it open).
+  The fallback is to export cookies over CDP (`Storage.getCookies`) before the
+  update and restore them with `Storage.setCookies` after it.
+
+Disabling the feature restores pre-158 behavior. It does not weaken anything
+an attacker could not already do: any process that can launch Brave can pass
+the same switch.
+
+State on 2026-12-02:
+
+- Laptop: `ebay`, `healthchecks`, `meural-render`, and `sketchfab` still had
+  `v10` cookies and keep them under the new launcher. The shared profile had
+  only three `v11` `lwl.gg` dev-app cookies, which its next relaunch drops.
+- Jarvis (`jarvismac`) ran Brave 153 with every profile on `v10`. Its
+  checkout was at `a9bd30e`, so it did not yet have this launcher.
+
+Every scheduled automation still needs a logged-out check that reports a
+human-needed state. The Amazon automation's `needs_human` outcome and
+`login --fill` (credentials from a Chief secrets profile) are the pattern.
 
 ## Bot checks and Cloudflare challenges
 

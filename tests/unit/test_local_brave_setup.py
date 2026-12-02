@@ -279,3 +279,10 @@ def test_bh_agent_stop_releases_only_this_owner_and_keeps_the_daemon(monkeypatch
 
     assert calls[-1] == ([], "release_tabs()\n", "1")
     assert not any(arguments == ["--reload"] for arguments, _input, _require in calls)
+
+
+def test_launcher_keeps_v10_cookie_encryption():
+    """Brave 158's user-data-dir key protection drops pre-158 (v10) cookies of a
+    custom --user-data-dir. Mixing launches with and without it wipes either format."""
+    text = (ROOT / "agent-workspace" / "bin" / "launch-brave").read_text()
+    assert "--disable-features=KeychainKeyProviderUserDataDirProtection" in text

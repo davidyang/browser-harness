@@ -59,7 +59,12 @@ fi
 # not, but then Brave writes no DevToolsActivePort). Bot checks flag that
 # signal, so turn off only the AutomationControlled blink feature. See
 # MACHINE_SETUP.md, "Bot checks and Cloudflare challenges".
+# Cookies (MACHINE_SETUP.md, "Login persistence"): Brave 158 enabled
+# KeychainKeyProviderUserDataDirProtection, which cannot decrypt the v10
+# cookies of a custom --user-data-dir and deletes them on first read. Every
+# launch of a profile must use the same setting, or the other format is wiped.
 open -gna "$BRAVE_APP" --args \
+  --disable-features=KeychainKeyProviderUserDataDirProtection \
   --remote-debugging-port=0 \
   --disable-blink-features=AutomationControlled \
   --remote-debugging-address=127.0.0.1 \
