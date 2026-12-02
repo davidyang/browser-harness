@@ -143,6 +143,39 @@ Expected behavior:
 - stopping `verify-a` does not affect `verify-b`.
 - stopping both leaves Brave, the sentinel, and the `brave-shared` daemon running.
 
+## Login persistence
+
+Each instance always reopens the same user-data directory. `launch-brave`
+deletes only tab-session files, never cookies, local storage, or IndexedDB.
+Measured 2026-12-02 on scratch profiles under Brave 158:
+
+| Login state | Survives a Brave relaunch? |
+|---|---|
+| Persistent cookie (has an expiry; "remember me" logins) | Yes |
+| Session-only cookie (no expiry) | No. Only a Brave restart drops it; daily runs against a running Brave keep it. |
+| Cookies written by an older Brave major version, on the first launch under a newer one | **No (one-time loss)** |
+
+The last row is the important one. Brave updated itself from 155 to 158 on
+2026-11-24. The shared profile's first launch under 158 (2026-12-01 11:18) left
+none of its earlier cookies. Every surviving cookie was created after that
+launch and uses a `v11` value prefix, while pre-158 profiles use `v10`. A copy
+of the untouched `ebay` instance (56 `v10` cookies) had 0 cookies after one
+launch under 158. Cookies written by 158 then survived a 158 relaunch. The cause
+inside Brave is unknown; the Keychain still has one `Brave Safe Storage` item,
+from 2022.
+
+Consequences:
+
+- Any instance last run before an update loses its logins on its next launch.
+  On 2026-12-02 that was `ebay`, `healthchecks`, `meural-render`, and
+  `sketchfab` on this Mac. Expect to re-provision those logins once.
+- A scheduled automation must detect a logged-out page and report a
+  human-needed state instead of failing silently. The Amazon automation's
+  `needs_human` outcome and `login --fill` (credentials from a Chief secrets
+  profile) are the pattern to follow.
+- To check an instance, count its cookies and prefixes in
+  `<profile>/Default/Cookies` (copy the file first; Brave holds it open).
+
 ## Bot checks and Cloudflare challenges
 
 Symptom (October 2026): Cloudflare "Verify you are human" pages repeated even
