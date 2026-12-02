@@ -6,28 +6,33 @@ adds a machine layer for David's Macs:
 - persistent, non-default Brave profiles selected by logical instance name;
 - command-line remote debugging on loopback, avoiding the permission popup;
 - a sentinel tab that keeps the automation window alive;
-- one Brave process per instance and one named daemon per agent;
-- cleanup that closes only the stopping agent's owned tab; and
+- one Brave process and one daemon per instance, with each agent an upstream
+  `BH_OWNER` on that daemon;
+- background launches, so the automation browser does not take focus; and
 - a repository-owned `agent-workspace` linked into the machine configuration.
 
 ## Difference from upstream main
 
-The machine layer owns instance selection and lifecycle. Two small core helpers
-generate a durable instance label in controlled tab titles; upstream continues
-to own CDP transport, tab attachment, and daemon recovery. One further core
-patch is in `src/browser_harness/daemon.py`: `DEFAULT_DOMAINS` no longer enables
-Runtime (see "Bot checks and Cloudflare challenges"). It is a candidate for
-upstream.
+Upstream owns CDP transport, tab ownership, and daemon recovery. Since the
+December 2026 merge, upstream runs one daemon per browser and keeps each
+agent's tabs separate by owner (`BH_OWNER`). `release_tabs()` closes only that
+owner's unmarked tabs, and the daemon refuses to act on another owner's tab.
+That replaced this branch's per-agent daemons, `owned-targets.json`
+bookkeeping, `close_extra_tabs()` guard, and instance-labelled title marker.
+
+One core patch remains, in `src/browser_harness/daemon.py`: `DEFAULT_DOMAINS`
+does not enable Runtime (see "Bot checks and Cloudflare challenges"). It is a
+candidate for upstream.
 
 This branch also adds:
 
 | File | Responsibility |
 |---|---|
-| `agent-workspace/bin/launch-brave` | Idempotently launch the dedicated Brave profile on a dynamic loopback port |
-| `agent-workspace/bin/bh-agent` | Select an instance, assign a named daemon, and expose scoped restart |
+| `agent-workspace/bin/launch-brave` | Idempotently launch the dedicated Brave profile in the background on a dynamic loopback port |
+| `agent-workspace/bin/bh-agent` | Select an instance, set its daemon and the agent's owner name, expose `--stop` and scoped restart |
 | `agent-workspace/browser_instance.py` | Resolve profiles/endpoints and verify exact process ownership |
 | `agent-workspace/sentinel.html` | Keep the automation window anchored |
-| `agent-workspace/agent_helpers.py` | Recover the sentinel, provide scoped temporary-tab cleanup, and foreground Cloudflare challenges |
+| `agent-workspace/agent_helpers.py` | Recover the sentinel and foreground Cloudflare challenges |
 | `scripts/install-local-brave.sh` | Link the shared workspace and archive obsolete local setup |
 | `SKILL.md` | Require agents on David's Macs to use the named wrapper |
 
@@ -39,8 +44,13 @@ This branch also adds:
 | Browser Harness workspace entry point | `~/.config/browser-harness/agent-workspace` symlink |
 | Default shared profile and login state | `~/Library/Application Support/BraveSoftware/Brave-Browser-Automation` |
 | Named instance profiles and login state | `~/Library/Application Support/BraveSoftware/Brave-Browser-Automation-Instances/<instance>` |
-| Named daemon sockets and logs | `/private/tmp/bh-<instance>-<agent-name>` (`shared` keeps the legacy path) |
+| Instance restart and sentinel locks | Beside each profile: `.<profile>.browser-harness.lock`, `.<profile>.sentinel.lock` |
+| Daemon sockets, pid files, and logs (`brave-<instance>`) | Upstream defaults: `~/.config/browser-harness/runtime` and `tmp` |
 | Migration backups | `~/Library/Application Support/browser-harness/migration-backups` |
+
+Runtime state stays out of `/private/tmp`. macOS deletes files there after
+three days without access. Before the December 2026 merge, that removed live
+daemons' sockets and pid files, and seven daemons ran orphaned for up to 18 days.
 
 The Brave profile is never placed in Dropbox or Git.
 
@@ -63,7 +73,8 @@ It does not delete the prior browser profile.
 
 ## Agent use
 
-Give each concurrent task a unique, stable name:
+Give each concurrent task a unique, stable name. The name becomes the
+agent's `BH_OWNER` on the instance daemon (`brave-shared` by default):
 
 ```bash
 bh-agent research-a <<'PY'
@@ -79,24 +90,12 @@ Reuse that name for later calls in the same task. When the task is complete:
 bh-agent research-a --stop
 ```
 
-The wrapper records targets opened through `new_tab()`. On stop it closes those
-recorded targets, then upstream shutdown closes the daemon's dedicated tab. It
-does not close Brave, the sentinel, another agent's tab, or a manually opened
-tab.
-
-For a one-call throwaway page, the shared helper is also available:
-
-```bash
-bh-agent research-b <<'PY'
-with tab("https://example.com"):
-    wait_for_load()
-    print(page_info())
-PY
-bh-agent research-b --stop
-```
-
-Never enable global tab pruning or call `close_extra_tabs()` in the shared
-browser. Neither mechanism can prove ownership of another target.
+`--stop` calls upstream `release_tabs()` as that owner. It closes the unmarked
+tabs the agent opened and gives back tabs it took. It does not close Brave,
+the sentinel, the daemon, another agent's tab, or a tab marked with
+`mark_tab()`. Upstream also releases an owner that stays idle for 30 minutes,
+leaving its tabs open, so an agent that forgets `--stop` still leaves tabs
+behind.
 
 For an automation, add a stable instance name distinct from the agent name:
 
@@ -106,24 +105,30 @@ print(page_info())
 PY
 ```
 
-Controlled tabs use `🐴 [amazon-personal]` as a durable title prefix. When a
-login flow activates the tab, macOS displays that prefix in the Brave window
-title. Restart plans are read-only:
+Restart plans are read-only:
 
 ```bash
 bh-agent recovery --instance amazon-personal --restart-instance --dry-run
 ```
 
+A real restart stops the instance daemon first, because it serves every agent
+on that Brave.
+
+`bh-agent` sets `BH_TELEMETRY=0` unless the caller already set `BH_TELEMETRY`.
+Upstream telemetry, run reports, and feedback are opt-out and otherwise send
+usage events to Browser Use's PostHog.
+
 ## Verification
 
 ```bash
 bh-agent verify-a <<'PY'
-print(page_info())
-print([t["title"] for t in list_tabs()])
+new_tab("https://example.com")
+print(current_tab())
 PY
 
 bh-agent verify-b <<'PY'
-print(page_info())
+new_tab("https://example.org")
+print([(t["owner"], t["url"]) for t in list_tabs()])
 PY
 
 bh-agent verify-a --stop
@@ -132,11 +137,11 @@ bh-agent verify-b --stop
 
 Expected behavior:
 
-- Brave starts automatically without a remote-debugging prompt.
+- Brave starts automatically, in the background, without a remote-debugging prompt.
 - Exactly one sentinel remains available.
-- `verify-a` and `verify-b` attach to different background tabs.
+- `verify-b` sees its own tab as `"you"` and `verify-a`'s tab as `"taken"`.
 - stopping `verify-a` does not affect `verify-b`.
-- stopping both leaves Brave and the sentinel open.
+- stopping both leaves Brave, the sentinel, and the `brave-shared` daemon running.
 
 ## Bot checks and Cloudflare challenges
 
@@ -190,7 +195,34 @@ To check a running automation Brave, attach and run
 `js("navigator.webdriver")`. `True` means the instance started with the old
 flags and must be quit and relaunched through `launch-brave`.
 
+## Focus
+
+The automation Brave should never take focus except when an agent deliberately
+calls `activate_tab()` (for example `cloudflare_challenge()`). Measured on
+2026-12-02 against a scratch Brave on Chromium 158, with `lsappinfo front`
+before and after each action:
+
+| Action | Takes focus? |
+|---|---|
+| `open -gna "Brave Browser" --args ...` (launch) | No. Without `-g`, `open` activates the app. |
+| `Target.createTarget(background=True)` with a window open | No |
+| The same with no Brave window, so Brave opens one (sentinel or agent-tab recreation) | No |
+| `focus=False`, `newWindow`, or `windowState="minimized"` variants | No (no change from `background=True`) |
+| Page `window.open(url, name, "popup,...")` after a click in a background tab | **Yes** |
+| Page `window.open(url, "_blank")` (new tab) | No |
+| Clicking an `<input type=file>` in a background tab | No |
+
+Before this merge, `launch-brave` used `open -na` without `-g`. Any call that
+found the instance not running brought Brave to the front: the first call after
+a quit, crash, reboot, new instance, or `--restart-instance`. That is fixed.
+
+Page-initiated popup windows still activate Brave. OAuth sign-in and payment
+flows often open one after an agent's click. There is no Chromium switch to
+open popups without activation. Rewriting `window.open` in the page would be a
+page-visible patch, so this branch does not do it.
+
 ## Updating from upstream
 
-Because the customization does not patch core files, update by merging current
-upstream `main`, run the full test suite, and repeat the two-agent verification.
+Merge current upstream `main`. Only `daemon.py`'s `DEFAULT_DOMAINS` and the
+docs in `SKILL.md` normally conflict. Then run the unit suite and repeat the
+two-agent verification above.

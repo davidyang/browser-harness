@@ -4,8 +4,6 @@ set -euo pipefail
 PROFILE="${BH_BRAVE_PROFILE:-$HOME/Library/Application Support/BraveSoftware/Brave-Browser-Automation}"
 BRAVE_APP="${BH_BRAVE_APP:-Brave Browser}"
 BRAVE="${BH_BRAVE_PATH:-/Applications/Brave Browser.app/Contents/MacOS/Brave Browser}"
-WORKSPACE_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-SENTINEL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$WORKSPACE_DIR/sentinel.html")"
 ACTIVE_PORT_FILE="$PROFILE/DevToolsActivePort"
 
 active_endpoint() {
@@ -52,11 +50,16 @@ if [[ "${BH_BRAVE_KEEP_SESSION:-0}" != "1" ]]; then
         "$PROFILE/Default/Last Tabs" 2>/dev/null || true
 fi
 
+# Focus (MACHINE_SETUP.md, "Focus"): -g keeps LaunchServices from activating
+# Brave, and --no-startup-window keeps Brave from activating itself. Without
+# it, a start with no session to restore shows its first window in the front.
+# bh-agent then creates the sentinel over CDP in the background, which opens
+# the window without taking focus.
 # Port 0 makes Chromium report navigator.webdriver === true (a fixed port does
 # not, but then Brave writes no DevToolsActivePort). Bot checks flag that
 # signal, so turn off only the AutomationControlled blink feature. See
 # MACHINE_SETUP.md, "Bot checks and Cloudflare challenges".
-open -na "$BRAVE_APP" --args \
+open -gna "$BRAVE_APP" --args \
   --remote-debugging-port=0 \
   --disable-blink-features=AutomationControlled \
   --remote-debugging-address=127.0.0.1 \
@@ -66,14 +69,13 @@ open -na "$BRAVE_APP" --args \
   --no-default-browser-check \
   --disable-session-crashed-bubble \
   --hide-crash-restore-bubble \
-  "$SENTINEL"
+  --no-startup-window
 
 for _ in $(seq 1 75); do
   if endpoint_is_live; then
     active_port="$(sed -n '1p' "$ACTIVE_PORT_FILE")"
     echo "Brave automation is ready on http://127.0.0.1:${active_port}"
     echo "  profile: $PROFILE"
-    echo "  sentinel: $SENTINEL"
     exit 0
   fi
   sleep 0.2

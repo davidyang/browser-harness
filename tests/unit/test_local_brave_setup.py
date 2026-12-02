@@ -19,28 +19,16 @@ def _load_browser_instance():
     return module
 
 
-def _load_agent_helpers(monkeypatch, tmp_path, targets, closed):
-    monkeypatch.setenv("BH_RUNTIME_DIR", str(tmp_path / "agent-runtime"))
-    monkeypatch.setenv("BH_SHARED_STATE_DIR", str(tmp_path / "shared-runtime"))
+def _load_agent_helpers(monkeypatch, tmp_path, tabs, created):
+    monkeypatch.setenv("BH_BRAVE_PROFILE", str(tmp_path / "profiles" / "shared"))
+    monkeypatch.setattr(core_helpers, "current_tab", lambda: tabs[0])
+    monkeypatch.setattr(core_helpers, "list_tabs", lambda include_chrome=True: list(tabs))
 
-    monkeypatch.setattr(core_helpers, "current_tab", lambda: targets["current"])
-    monkeypatch.setattr(core_helpers, "list_tabs", lambda include_chrome=True: list(targets["live"].values()))
+    def fake_cdp(method, **params):
+        created.append((method, params))
+        return {"targetId": "new-sentinel"}
 
-    def fake_new_tab(url="about:blank"):
-        target_id = "agent-extra"
-        targets["live"][target_id] = {"targetId": target_id, "title": "extra", "url": url}
-        targets["current"] = targets["live"][target_id]
-        return target_id
-
-    def fake_close_tab(target):
-        closed.append(target)
-        targets["live"].pop(target, None)
-
-    monkeypatch.setattr(core_helpers, "new_tab", fake_new_tab)
-    monkeypatch.setattr(core_helpers, "close_tab", fake_close_tab)
-    monkeypatch.setattr(core_helpers, "switch_tab", lambda target: target)
-    monkeypatch.setattr(core_helpers, "goto_url", lambda url: url)
-    monkeypatch.setattr(core_helpers, "cdp", lambda *args, **kwargs: {"targetId": "new-sentinel"})
+    monkeypatch.setattr(core_helpers, "cdp", fake_cdp)
 
     path = ROOT / "agent-workspace" / "agent_helpers.py"
     spec = importlib.util.spec_from_file_location("test_local_agent_helpers", path)
@@ -49,44 +37,39 @@ def _load_agent_helpers(monkeypatch, tmp_path, targets, closed):
     return module
 
 
-def test_named_agent_records_and_cleans_only_its_targets(monkeypatch, tmp_path):
-    sentinel = {
-        "targetId": "sentinel",
-        "title": "bh-sentinel",
-        "url": (ROOT / "agent-workspace" / "sentinel.html").resolve().as_uri(),
-    }
-    user_tab = {"targetId": "user-tab", "title": "manual", "url": "https://example.net"}
-    targets = {
-        "current": user_tab,
-        "live": {"sentinel": sentinel, "user-tab": user_tab},
-    }
-    closed = []
-    module = _load_agent_helpers(monkeypatch, tmp_path, targets, closed)
-
-    assert module.new_tab("https://example.com") == "agent-extra"
-    ownership = json.loads(module._OWNED_TARGETS.read_text())
-    assert ownership == ["agent-extra"]
-
-    assert module.cleanup_agent_tabs() == ["agent-extra"]
-    assert closed == ["agent-extra"]
-    assert "user-tab" in targets["live"]
-    assert "sentinel" in targets["live"]
+SENTINEL_URL = (ROOT / "agent-workspace" / "sentinel.html").resolve().as_uri()
 
 
-def test_global_tab_cleanup_is_disabled(monkeypatch, tmp_path):
-    sentinel = {"targetId": "sentinel", "title": "bh-sentinel", "url": "file:///sentinel.html"}
-    targets = {"current": sentinel, "live": {"sentinel": sentinel}}
-    module = _load_agent_helpers(monkeypatch, tmp_path, targets, [])
+def test_ensure_sentinel_reuses_an_existing_sentinel(monkeypatch, tmp_path):
+    created = []
+    tabs = [{"targetId": "user-tab", "url": "https://example.net"},
+            {"targetId": "sentinel", "url": SENTINEL_URL}]
+    module = _load_agent_helpers(monkeypatch, tmp_path, tabs, created)
 
-    with pytest.raises(RuntimeError, match="disabled for shared Brave sessions"):
-        module.close_extra_tabs()
+    assert module.ensure_sentinel() == "sentinel"
+    assert created == []
+
+
+def test_ensure_sentinel_recreates_it_unowned_in_the_background(monkeypatch, tmp_path):
+    """A raw createTarget is not owned by any agent, so release_tabs() never closes it."""
+    created = []
+    module = _load_agent_helpers(monkeypatch, tmp_path, [{"targetId": "t", "url": "about:blank"}], created)
+
+    assert module.ensure_sentinel() == "new-sentinel"
+    assert created == [("Target.createTarget", {"url": SENTINEL_URL, "background": True})]
+    assert (tmp_path / "profiles" / ".shared.sentinel.lock").exists()
+
+
+def test_local_helpers_do_not_shadow_upstream_tab_ownership(monkeypatch, tmp_path):
+    module = _load_agent_helpers(monkeypatch, tmp_path, [{"targetId": "t", "url": "about:blank"}], [])
+    for name in ("new_tab", "close_tab", "close_extra_tabs", "cleanup_agent_tabs", "tab"):
+        assert not hasattr(module, name), name
 
 
 @pytest.mark.parametrize("present", [True, False])
 def test_cloudflare_challenge_foregrounds_only_when_present(monkeypatch, tmp_path, present):
     tab_info = {"targetId": "agent-tab", "title": "Just a moment...", "url": "https://example.com/"}
-    targets = {"current": tab_info, "live": {"agent-tab": tab_info}}
-    module = _load_agent_helpers(monkeypatch, tmp_path, targets, [])
+    module = _load_agent_helpers(monkeypatch, tmp_path, [tab_info], [])
     activated = []
     monkeypatch.setattr(module, "js", lambda expression: present)
     monkeypatch.setattr(module, "activate_tab", activated.append)
@@ -112,9 +95,10 @@ def test_named_browser_instance_has_its_own_persistent_profile(tmp_path):
     )
 
     assert instance.profile == tmp_path / "Library/Application Support/BraveSoftware/Brave-Browser-Automation-Instances/amazon-personal"
-    assert instance.environment()["BU_NAME"] == "agent-amazon-personal-amazon-returns"
-    assert instance.environment()["BH_TAB_TITLE_PREFIX"] == "amazon-personal"
-    assert instance.environment()["BH_BRAVE_PROFILE"] == str(instance.profile)
+    environment = instance.environment({})
+    assert environment["BU_NAME"] == "brave-amazon-personal"
+    assert environment["BH_OWNER"] == "amazon-returns"
+    assert environment["BH_BRAVE_PROFILE"] == str(instance.profile)
 
 
 def test_shared_browser_instance_preserves_existing_paths(tmp_path):
@@ -122,11 +106,38 @@ def test_shared_browser_instance_preserves_existing_paths(tmp_path):
     instance = module.BrowserInstance.create(agent_name="research-a", instance_name="shared", home=tmp_path)
 
     assert instance.profile == tmp_path / "Library/Application Support/BraveSoftware/Brave-Browser-Automation"
-    assert instance.environment()["BU_NAME"] == "agent-research-a"
-    assert instance.environment()["BH_RUNTIME_DIR"] == "/private/tmp/bh-research-a"
+    environment = instance.environment({})
+    assert environment["BU_NAME"] == "brave-shared"
+    assert environment["BH_OWNER"] == "research-a"
 
 
-@pytest.mark.parametrize("name", ["", "has space", "../escape", "a" * 25])
+def test_agents_on_one_instance_share_its_daemon(tmp_path):
+    module = _load_browser_instance()
+    a = module.BrowserInstance.create(agent_name="research-a", home=tmp_path).environment({})
+    b = module.BrowserInstance.create(agent_name="research-b", home=tmp_path).environment({})
+
+    assert a["BU_NAME"] == b["BU_NAME"]
+    assert a["BH_OWNER"] != b["BH_OWNER"]
+
+
+def test_instance_environment_keeps_runtime_state_out_of_tmp(tmp_path):
+    """macOS deletes /private/tmp files after 3 days unused, orphaning daemons
+    whose socket and pid file vanish. Use upstream's ~/.config runtime dirs."""
+    module = _load_browser_instance()
+    environment = module.BrowserInstance.create(agent_name="research-a", home=tmp_path).environment({})
+
+    assert "BH_RUNTIME_DIR" not in environment and "BH_TMP_DIR" not in environment
+
+
+def test_instance_environment_turns_telemetry_off_unless_overridden(tmp_path):
+    module = _load_browser_instance()
+    instance = module.BrowserInstance.create(agent_name="research-a", home=tmp_path)
+
+    assert instance.environment({})["BH_TELEMETRY"] == "0"
+    assert instance.environment({"BH_TELEMETRY": "1"})["BH_TELEMETRY"] == "1"
+
+
+@pytest.mark.parametrize("name", ["", "has space", "../escape", "a" * 25, "--help", "-x"])
 def test_browser_instance_rejects_unsafe_names(tmp_path, name):
     module = _load_browser_instance()
     with pytest.raises(ValueError):
@@ -203,6 +214,16 @@ def test_restart_dry_run_changes_nothing(tmp_path):
     assert result == {"instance": "amazon-personal", "previous_pid": 6045, "restarted": False, "would_restart": True}
 
 
+def test_launcher_starts_brave_in_the_background():
+    """A relaunch must not take focus from the person's current app."""
+    text = (ROOT / "agent-workspace" / "bin" / "launch-brave").read_text()
+    assert 'open -gna "$BRAVE_APP"' in text
+    # Deleting the session files makes a normal start show its first window in
+    # front; with no startup window, the background sentinel opens it instead.
+    assert "--no-startup-window" in text
+    assert "sentinel.html" not in text
+
+
 def test_launcher_hides_automation_controlled_signal():
     """--remote-debugging-port=0 sets navigator.webdriver; challenges loop on it."""
     text = (ROOT / "agent-workspace" / "bin" / "launch-brave").read_text()
@@ -214,3 +235,47 @@ def test_launcher_hides_automation_controlled_signal():
 def test_installer_links_repository_workspace():
     text = (ROOT / "scripts" / "install-local-brave.sh").read_text()
     assert 'link_exact "$REPO_ROOT/agent-workspace" "$WORKSPACE_LINK"' in text
+
+
+def _load_bh_agent():
+    from importlib.machinery import SourceFileLoader
+    path = ROOT / "agent-workspace" / "bin" / "bh-agent"
+    loader = SourceFileLoader("test_bh_agent", str(path))
+    spec = importlib.util.spec_from_loader("test_bh_agent", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("argv", [["-h"], ["--help"]])
+def test_bh_agent_help_never_becomes_an_agent(argv, capsys):
+    module = _load_bh_agent()
+    with pytest.raises(SystemExit) as exited:
+        module.parse(list(argv))
+    assert exited.value.code == 0
+    assert "usage: bh-agent" in capsys.readouterr().out
+
+
+def test_bh_agent_without_arguments_fails_with_usage():
+    module = _load_bh_agent()
+    with pytest.raises(SystemExit) as exited:
+        module.parse([])
+    assert "usage: bh-agent" in str(exited.value.code)
+
+
+def test_bh_agent_stop_releases_only_this_owner_and_keeps_the_daemon(monkeypatch):
+    module = _load_bh_agent()
+    calls = []
+
+    class Done:
+        returncode = 0
+
+    def fake_run(arguments, environment, **kwargs):
+        calls.append((arguments, kwargs.get("input"), environment.get("BH_REQUIRE_EXISTING_DAEMON")))
+        return Done()
+
+    monkeypatch.setattr(module, "run_harness", fake_run)
+    assert module.stop_agent({"BU_NAME": "brave-shared", "BH_OWNER": "research-a"}) == 0
+
+    assert calls[-1] == ([], "release_tabs()\n", "1")
+    assert not any(arguments == ["--reload"] for arguments, _input, _require in calls)

@@ -13,7 +13,7 @@ import time
 
 
 DEFAULT_BRAVE_PATH = Path("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
-NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,23}$")
 
 
 class InstanceError(RuntimeError):
@@ -22,7 +22,7 @@ class InstanceError(RuntimeError):
 
 def _validate_name(value: str, label: str) -> str:
     if not NAME_RE.fullmatch(value or ""):
-        raise ValueError(f"{label} must contain 1–24 letters, digits, underscores, or hyphens")
+        raise ValueError(f"{label} must be 1–24 letters, digits, underscores, or hyphens, not starting with a hyphen: {value!r}")
     return value
 
 
@@ -77,29 +77,28 @@ class BrowserInstance:
         brave_path = Path(environment.get("BH_BRAVE_PATH", DEFAULT_BRAVE_PATH))
         return cls(agent_name, instance_name, profile, brave_path)
 
+    @property
+    def daemon_name(self) -> str:
+        """One daemon per Brave instance; agents are owners on it (upstream model)."""
+        return f"brave-{self.name}"
+
     def environment(self, base=None) -> dict[str, str]:
         environment = dict(os.environ if base is None else base)
-        if self.name == "shared":
-            daemon_name = f"agent-{self.agent_name}"
-            runtime = f"/private/tmp/bh-{self.agent_name}"
-            temporary = f"/private/tmp/bh-{self.agent_name}-tmp"
-            shared_state = "/private/tmp/browser-harness-shared"
-        else:
-            daemon_name = f"agent-{self.name}-{self.agent_name}"
-            runtime = f"/private/tmp/bh-{self.name}-{self.agent_name}"
-            temporary = f"/private/tmp/bh-{self.name}-{self.agent_name}-tmp"
-            shared_state = f"/private/tmp/browser-harness-{self.name}"
         environment.update({
-            "BU_NAME": daemon_name,
+            "BU_NAME": self.daemon_name,
+            "BH_OWNER": self.agent_name,
             "BH_AGENT_WORKSPACE": str(Path(__file__).resolve().parent),
-            "BH_RUNTIME_DIR": runtime,
-            "BH_TMP_DIR": temporary,
-            "BH_SHARED_STATE_DIR": shared_state,
             "BH_BRAVE_INSTANCE": self.name,
             "BH_BRAVE_PROFILE": str(self.profile),
-            "BH_TAB_TITLE_PREFIX": self.name,
         })
+        # Upstream telemetry and run reports are opt-out; keep them off unless
+        # the caller explicitly turns them back on.
+        environment.setdefault("BH_TELEMETRY", "0")
         return environment
+
+    @property
+    def sentinel_lock_path(self) -> Path:
+        return self.profile.parent / f".{self.profile.name}.sentinel.lock"
 
     def endpoint(self) -> str:
         try:

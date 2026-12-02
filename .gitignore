@@ -9,3 +9,5 @@ build/
 dist/
 .idea/
 .claude/
+# Session recordings can contain private page content; never commit them.
+agent-workspace/recordings/

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Run a named Browser Harness agent against a persistent Brave instance."""
+"""Run a named Browser Harness agent against a persistent Brave instance.
+
+Each Brave instance has exactly one daemon (``brave-<instance>``). Each agent
+is an upstream ``BH_OWNER`` on that daemon, so agents get separate tabs on one
+browser connection, and stopping an agent never disturbs the others.
+"""
 
 from __future__ import annotations
 
@@ -16,30 +21,43 @@ sys.path.insert(0, str(WORKSPACE))
 from browser_instance import BrowserInstance, InstanceError  # noqa: E402
 
 
-USAGE = "usage: bh-agent <agent-name> [--instance <instance-name>] [--stop|--restart-instance [--dry-run]|browser-harness arguments]"
+USAGE = """usage: bh-agent <agent-name> [--instance <instance-name>] [command]
+
+commands:
+  (none)                          run the Python script on stdin as <agent-name>
+  --stop                          release_tabs(): close this agent's unmarked tabs
+  --restart-instance [--dry-run]  gracefully restart this instance's Brave
+  any other arguments             passed through to browser-harness
+
+Names are 1-24 letters, digits, underscores, or hyphens, and must not start
+with a hyphen. The default instance is "shared" (or $BH_BRAVE_INSTANCE)."""
 
 
 def run_harness(arguments, environment, **kwargs):
     return subprocess.run(["browser-harness", *arguments], env=environment, **kwargs)
 
 
-def stop_agent(environment) -> int:
+def daemon_running(environment) -> bool:
     doctor = run_harness(
         ["doctor", "--json", "--require-existing-daemon"],
         environment,
         text=True,
         capture_output=True,
     )
-    if doctor.returncode == 0:
-        run_harness(
-            [],
-            environment,
-            input="cleanup_agent_tabs()\n",
-            text=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    return run_harness(["--reload"], environment).returncode
+    return doctor.returncode == 0
+
+
+def stop_agent(environment) -> int:
+    """Release this owner's tabs. The instance daemon keeps serving other agents."""
+    if not daemon_running(environment):
+        return 0
+    return run_harness(
+        [],
+        {**environment, "BH_REQUIRE_EXISTING_DAEMON": "1"},
+        input="release_tabs()\n",
+        text=True,
+        stdout=subprocess.DEVNULL,
+    ).returncode
 
 
 def launch_unlocked(environment) -> None:
@@ -58,7 +76,10 @@ def launch(instance: BrowserInstance, environment) -> None:
 
 def parse(argv):
     if not argv:
-        raise ValueError(USAGE)
+        raise SystemExit(f"bh-agent: missing agent name\n{USAGE}")
+    if argv[0] in ("-h", "--help"):
+        print(USAGE)
+        raise SystemExit(0)
     agent_name = argv.pop(0)
     instance_name = os.environ.get("BH_BRAVE_INSTANCE", "shared")
     if argv[:1] == ["--instance"]:
@@ -83,8 +104,10 @@ def main(argv=None) -> int:
             return stop_agent(environment)
         if arguments in (["--restart-instance"], ["--restart-instance", "--dry-run"]):
             dry_run = arguments[-1] == "--dry-run"
-            if not dry_run:
-                stop_agent(environment)
+            if not dry_run and daemon_running(environment):
+                # The instance daemon serves every agent on this Brave; it cannot
+                # outlive the browser connection the restart is about to end.
+                run_harness(["--reload"], environment, check=True)
             result = instance.restart(
                 dry_run=dry_run,
                 launch=lambda: launch_unlocked(environment),
