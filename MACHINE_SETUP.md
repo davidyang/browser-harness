@@ -155,8 +155,9 @@ Measured 2026-12-02 on scratch profiles under Brave 158:
 | Session-only cookie (no expiry) | No. Only a Brave restart drops it; daily runs against a running Brave keep it. |
 | Cookies written by an older Brave major version, on the first launch under a newer one | **No (one-time loss)** |
 
-The last row is the important one. Brave updated itself from 155 to 158 on
-2026-11-24. The shared profile's first launch under 158 (2026-12-01 11:18) left
+The last row is the important one. On the laptop (`dy-mb-pro-14`), Brave
+updated itself from 155 to 158 on 2026-11-24. The shared profile's first launch
+under 158 (2026-12-01 11:18) left
 none of its earlier cookies. Every surviving cookie was created after that
 launch and uses a `v11` value prefix, while pre-158 profiles use `v10`. A copy
 of the untouched `ebay` instance (56 `v10` cookies) had 0 cookies after one
@@ -168,7 +169,12 @@ Consequences:
 
 - Any instance last run before an update loses its logins on its next launch.
   On 2026-12-02 that was `ebay`, `healthchecks`, `meural-render`, and
-  `sketchfab` on this Mac. Expect to re-provision those logins once.
+  `sketchfab` on the laptop. Expect to re-provision those logins once.
+- Jarvis (`jarvismac`) was unaffected on 2026-12-02. It still ran Brave 153, and
+  every profile kept its `v10` cookies, the oldest from September. An update to
+  158 or later there would probably repeat the loss for `amazon-personal`,
+  `amazon-laura`, `chase-personal`, `x-personal`, and the shared profile. Before
+  updating Brave on Jarvis, plan to re-provision those logins.
 - A scheduled automation must detect a logged-out page and report a
   human-needed state instead of failing silently. The Amazon automation's
   `needs_human` outcome and `login --fill` (credentials from a Chief secrets
