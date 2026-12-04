@@ -114,6 +114,8 @@ The browser is usually already connected. Read one of these only when it is not,
 
 If you get stuck on a browser mechanic, check https://github.com/browser-use/browser-harness/tree/main/interaction-skills.
 
+- `interaction-skills/background-tab.md` (this fork's, not upstream's): a click that doesn't land, focus or type where you meant, a lazy image or slow update, a popover over the page, or `js()` failing on a DOM node, all in your hidden background tab.
+
 - connection.md
 - cookies.md
 - cross-origin-iframes.md
