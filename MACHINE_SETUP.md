@@ -198,8 +198,38 @@ State on 2026-12-02:
 - Laptop: `ebay`, `healthchecks`, `meural-render`, and `sketchfab` still had
   `v10` cookies and keep them under the new launcher. The shared profile had
   only three `v11` `lwl.gg` dev-app cookies, which its next relaunch drops.
-- Jarvis (`jarvismac`) ran Brave 153 with every profile on `v10`. Its
-  checkout was at `a9bd30e`, so it did not yet have this launcher.
+- Jarvis (`jarvismac`) ran Brave 153 with every profile on `v10`, and got
+  this launcher on 2026-12-02.
+
+Verified on Jarvis, 2026-12-05, after Brave updated from 153 to 158.1.100.62.
+Each profile was launched through `bh-agent` and then compared with a backup
+taken just before:
+
+| Profile | `v10` cookies on disk before / after | Live over CDP | Unexpired in backup |
+|---|---|---|---|
+| shared | 176 / 176 | 153 | 153 |
+| chase-personal | 76 / 76 | 68 | 68 |
+| amazon-laura | 20 / 20 | 17 | 17 |
+| x-personal | 16 / 16 | 15 | 15 |
+| amazon-personal | 14 / 14 | 12 | 12 |
+
+The live count leaves out expired cookies, so the last two columns must match.
+In SQLite, compare `expires_utc` with `cast(strftime('%s','now') as integer)`.
+Without the cast, a number compares as smaller than text, and every cookie
+looks expired. The backups are in
+`~/Library/Application Support/browser-harness/cookie-backups/20261205-pre158`
+on Jarvis.
+
+The personal Brave profile in the default folder (`Brave-Browser`) kept its
+`v10` cookies under 158 without the flag. The protection applies only to a
+custom `--user-data-dir`.
+
+The update itself appeared to loop ("stuck looping in the update") until
+every automation instance had quit. All instances run from the same
+`/Applications/Brave Browser.app`, and the 158 framework had been staged since
+2026-12-02. That the running instances blocked the install is a likely but
+unconfirmed cause. Before updating Brave, stop every instance (no agent
+mid-task), update, then relaunch each through `bh-agent`.
 
 Every scheduled automation still needs a logged-out check that reports a
 human-needed state. The Amazon automation's `needs_human` outcome and
